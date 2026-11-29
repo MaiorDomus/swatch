@@ -1,6 +1,9 @@
+absl-py == 2.*
 aioesphomeapi == 46.*
 colorthief
+flatbuffers == 25.*
 Flask == 3.1.*
+matplotlib
 mypy == 2.3.0
 numpy == 2.5.*
 onnxruntime == 1.*

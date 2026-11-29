@@ -14,17 +14,21 @@ FROM python:3.14-bookworm
 # install dependencies
 COPY requirements.txt /requirements.txt
 COPY requirements_dev.txt /requirements_dev.txt
+COPY requirements_gesture.txt /requirements_gesture.txt
 
 ENV OPENCV_VERSION="4.5.1"
 ENV FLASK_ENV=development
 
 # ffmpeg is used to pull audio from camera RTSP streams for audio_monitors.
 # libpcre3 provides libpcre.so.3, which the nginx binary above needs.
+# libegl1/libgles2: mediapipe (voice satellite gestures) loads libEGL even on
+# the CPU.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg libpcre3 \
+    && apt-get install -y --no-install-recommends ffmpeg libpcre3 libegl1 libgles2 \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip install -r requirements.txt
+RUN pip install -r requirements.txt \
+    && pip install --no-deps -r requirements_gesture.txt
 
 COPY --from=nginx /usr/local/nginx/ /usr/local/nginx/
 

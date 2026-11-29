@@ -51,10 +51,13 @@ from aioesphomeapi.api_pb2 import (
     DisconnectResponse,
     HelloRequest,
     HelloResponse,
+    HomeAssistantStateResponse,
     ListEntitiesDoneResponse,
     ListEntitiesRequest,
     PingRequest,
     PingResponse,
+    SubscribeHomeAssistantStateResponse,
+    SubscribeHomeAssistantStatesRequest,
     SubscribeVoiceAssistantRequest,
     VoiceAssistantAnnounceFinished,
     VoiceAssistantAnnounceRequest,
@@ -678,6 +681,13 @@ class VoiceSatellite:
         self._cues: dict[str, str] = {}
         self._ring_task: asyncio.Task[None] | None = None
 
+        # -- gesture trigger -------------------------------------------------
+        # The watcher itself is created and started by the app; it only
+        # watches while Home Assistant is connected and, with
+        # active_entities, one of them is on (as Home Assistant reports).
+        self.gesture_watcher: Any = None
+        self._entity_states: dict[str, str] = {}
+
         if self.speaker is not None and (
             config.wake_sound or config.done_sound or config.timer_sound
         ):
@@ -877,6 +887,7 @@ class VoiceSatellite:
 
         self._connection = connection
         logger.info("Voice satellite %s: Home Assistant connected", self.name)
+        self._update_gesture_active()
 
     def connection_lost(self, connection: EspHomeConnection) -> None:
         if connection is not self._connection:
@@ -891,6 +902,8 @@ class VoiceSatellite:
 
         if self._play_task is not None:
             self._play_task.cancel()
+
+        self._update_gesture_active()
 
     def handle_message(
         self, connection: EspHomeConnection, msg: message.Message
@@ -918,6 +931,24 @@ class VoiceSatellite:
 
         if isinstance(msg, SubscribeVoiceAssistantRequest):
             self._va_subscribed = msg.subscribe
+            self._update_gesture_active()
+            return []
+
+        if isinstance(msg, SubscribeHomeAssistantStatesRequest):
+            gesture = self.config.gesture
+
+            if gesture is None:
+                return []
+
+            # Home Assistant answers with each entity's state now and on
+            # every change (no permission needed, unlike actions).
+            return [
+                SubscribeHomeAssistantStateResponse(entity_id=entity_id)
+                for entity_id in gesture.active_entities
+            ]
+
+        if isinstance(msg, HomeAssistantStateResponse):
+            self.handle_entity_state(msg.entity_id, msg.attribute, msg.state)
             return []
 
         if isinstance(msg, VoiceAssistantConfigurationRequest):
@@ -971,6 +1002,71 @@ class VoiceSatellite:
             active_wake_words=[ww.id for ww in self.active_wake_words],
             max_active_wake_words=MAX_ACTIVE_WAKE_WORDS,
         )
+
+    # -- gesture trigger -----------------------------------------------------
+
+    def attach_gesture_watcher(self, watcher: Any) -> None:
+        self.gesture_watcher = watcher
+        self._update_gesture_active()
+
+    def handle_entity_state(self, entity_id: str, attribute: str, state: str) -> None:
+        gesture = self.config.gesture
+
+        if gesture is None or attribute or entity_id not in gesture.active_entities:
+            return
+
+        was_on = self._gesture_entities_on()
+        self._entity_states[entity_id] = state
+        on = self._gesture_entities_on()
+
+        if on != was_on:
+            logger.info(
+                "Voice satellite %s: %s is %s, gestures %s",
+                self.name,
+                entity_id,
+                state,
+                "on" if on else "off",
+            )
+
+        self._update_gesture_active()
+
+    def _gesture_entities_on(self) -> bool:
+        gesture = self.config.gesture
+
+        if gesture is None or not gesture.active_entities:
+            return True
+
+        return any(
+            self._entity_states.get(entity_id) in gesture.active_states
+            for entity_id in gesture.active_entities
+        )
+
+    def _update_gesture_active(self) -> None:
+        if self.gesture_watcher is None:
+            return
+
+        connected = self._connection is not None and self._va_subscribed
+
+        if not connected:
+            # Wait for Home Assistant to report the entities again.
+            self._entity_states.clear()
+
+        self.gesture_watcher.set_active(connected and self._gesture_entities_on())
+
+    def is_busy(self) -> bool:
+        """Whether a run is going (read from the gesture watcher's thread)."""
+        return self.pipeline_active
+
+    def on_gesture(self, zone: str) -> None:
+        """Called on the gesture watcher's thread."""
+        self._call_soon(self._gesture_wakeup, zone)
+
+    def _gesture_wakeup(self, zone: str) -> None:
+        if self.pipeline_active:
+            return
+
+        logger.info("Voice satellite %s: gesture in zone %s", self.name, zone)
+        self.wakeup("")
 
     # -- pipeline (loop thread) ---------------------------------------------
 

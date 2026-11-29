@@ -6,6 +6,7 @@ import multiprocessing
 import signal
 import sys
 from types import FrameType
+from typing import Any
 
 from peewee import SqliteDatabase
 from peewee_migrate import Router
@@ -137,6 +138,7 @@ class SwatchApp:
     def __init_voice_satellites__(self) -> None:
         """Init the SwatchApp voice satellites and their API server thread."""
         self.voice_server = None
+        self.gesture_watchers: list[Any] = []
 
         if not self.config.voice_satellites:
             return
@@ -155,9 +157,26 @@ class SwatchApp:
                 satellite
             )
 
+            if satellite_config.gesture is not None:
+                # Imported here: only gestures need mediapipe.
+                from swatch.gesture import GestureWatcher
+
+                watcher = GestureWatcher(
+                    satellite_config.gesture,
+                    self.stop_event,
+                    satellite.on_gesture,
+                    name=name,
+                    busy=satellite.is_busy,
+                )
+                satellite.attach_gesture_watcher(watcher)
+                self.gesture_watchers.append(watcher)
+
         self.voice_server = VoiceSatelliteServer(satellites, self.stop_event)
         self.voice_server.start()
         self.voice_server.ready.wait(timeout=10)
+
+        for watcher in self.gesture_watchers:
+            watcher.start()
 
     def __start_audio_sources__(self) -> None:
         """Start reading every audio stream, once all its listeners are subscribed."""
@@ -206,6 +225,9 @@ class SwatchApp:
 
         if self.voice_server is not None:
             self.voice_server.join()
+
+        for watcher in self.gesture_watchers:
+            watcher.join(timeout=10)
 
         # stop the db
         self.db.stop()

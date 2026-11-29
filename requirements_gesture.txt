@@ -1,0 +1,5 @@
+# Voice satellite gestures (swatch/gesture.py). Installed with --no-deps:
+# mediapipe depends on opencv-contrib-python, which is the same cv2 module as
+# opencv-python-headless (they clash) and needs libGL. Its other runtime
+# dependencies are in requirements.txt.
+mediapipe == 1.2.*

@@ -358,6 +358,112 @@ class ProtectConfig(SwatchBaseModel):
     )
 
 
+class GestureZoneConfig(SwatchBaseModel):
+    """A rectangle of the gesture stream to look for hands in, in that
+    stream's own pixels (0, 0 = top left)."""
+
+    x: int = Field(title="Left edge.", ge=0)
+    y: int = Field(title="Top edge.", ge=0)
+    width: int = Field(title="Width.", gt=0)
+    height: int = Field(title="Height.", gt=0)
+
+
+GESTURES = (
+    "Open_Palm",
+    "Closed_Fist",
+    "Pointing_Up",
+    "Thumb_Up",
+    "Thumb_Down",
+    "Victory",
+    "ILoveYou",
+)
+
+
+class GestureConfig(SwatchBaseModel):
+    """Start a voice satellite run with a hand gesture held towards the
+    camera, instead of (or as well as) a wake word. Uses MediaPipe's
+    Gesture Recognizer on fixed zones of the camera's video."""
+
+    rtsp_url: str = Field(
+        title=(
+            "RTSP url of the video to watch. Use the camera's highest "
+            "resolution: a hand a few metres away is only a few dozen pixels "
+            "even in 4K."
+        )
+    )
+    zones: dict[str, GestureZoneConfig] = Field(
+        title=(
+            "Where in the image to look for hands, e.g. around a chair. The "
+            "recognizer can't find hands that small in a whole wide-angle "
+            "frame, so each zone is cut out and enlarged on its own; keep "
+            "them tight around where you sit or stand."
+        ),
+        min_length=1,
+    )
+    gesture: str = Field(
+        title=(
+            "Gesture that starts a run: one of Open_Palm, Closed_Fist, "
+            "Pointing_Up, Thumb_Up, Thumb_Down, Victory, ILoveYou."
+        ),
+        default="Open_Palm",
+        pattern="^(" + "|".join(GESTURES) + ")$",
+    )
+    fps: float = Field(title="Frames per second to check.", default=4.0, gt=0, le=15)
+    hold_seconds: float = Field(
+        title=(
+            "How long the gesture has to be held, in a row of checked frames "
+            "(rounded to whole frames at fps)."
+        ),
+        default=0.75,
+        ge=0,
+    )
+    min_score: float = Field(
+        title="Minimum gesture score (0-1) for a frame to count.",
+        default=0.5,
+        ge=0,
+        le=1,
+    )
+    min_hand_confidence: float = Field(
+        title="MediaPipe's hand detection/presence confidence threshold (0-1).",
+        default=0.3,
+        gt=0,
+        le=1,
+    )
+    zone_width: int = Field(
+        title="Width each zone is scaled to before recognition.",
+        default=640,
+        ge=128,
+        le=1920,
+    )
+    cooldown_seconds: float = Field(
+        title="Ignore the gesture for this long after it started a run.",
+        default=5.0,
+        ge=0,
+    )
+    active_entities: list[str] = Field(
+        title=(
+            "Home Assistant entities (e.g. the room's occupancy sensors), at "
+            "least one of which must be on for the camera to be watched; "
+            "while all are off the video stream is closed and costs nothing. "
+            "Empty: watch whenever Home Assistant is connected."
+        ),
+        default_factory=list,
+    )
+    active_states: list[str] = Field(
+        title="States of active_entities that count as on.",
+        default_factory=lambda: ["on"],
+        min_length=1,
+    )
+    model_path: str | None = Field(
+        title="Gesture recognizer .task model (default: the bundled one).",
+        default=None,
+    )
+
+    @property
+    def hold_frames(self) -> int:
+        return max(1, round(self.hold_seconds * self.fps))
+
+
 class VoiceSatelliteConfig(SwatchBaseModel):
     """Turns a camera's microphone (and speaker, via UniFi Protect talkback)
     into a Home Assistant Assist satellite, served over the ESPHome native
@@ -484,6 +590,13 @@ class VoiceSatelliteConfig(SwatchBaseModel):
             "UniFi Protect connection for playing replies on the camera's "
             "speaker. Without it the satellite still listens and runs "
             "commands, but replies aren't spoken."
+        ),
+        default=None,
+    )
+    gesture: GestureConfig | None = Field(
+        title=(
+            "Also start a run when a hand gesture is held towards the camera. "
+            "Set the wake word to none in Home Assistant to use only this."
         ),
         default=None,
     )

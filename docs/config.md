@@ -395,4 +395,55 @@ voice_satellites:
       # swatch connects. Protect defaults cameras to 100, which is loud for replies
       # (Default: unset, leaves Protect's setting alone).
       speaker_volume: 60
+    # OPTIONAL: Also start listening when a hand gesture is held towards the camera
+    # (see "Gestures" below). Needs the camera's video (Default: none).
+    gesture:
+      # REQUIRED: RTSP url of the video. Use the highest resolution the camera has.
+      rtsp_url: "rtsps://192.168.1.1:7441/<high-quality-alias>"
+      # REQUIRED: Rectangles (in that stream's pixels) to look for hands in.
+      zones:
+        chair:
+          x: 390
+          y: 450
+          width: 1200
+          height: 900
+      # OPTIONAL: Open_Palm, Closed_Fist, Pointing_Up, Thumb_Up, Thumb_Down, Victory or
+      # ILoveYou (Default: shown below).
+      gesture: Open_Palm
+      # OPTIONAL: Frames per second to check (Default: shown below).
+      fps: 4.0
+      # OPTIONAL: How long the gesture must be held, in frames in a row at fps
+      # (Default: shown below).
+      hold_seconds: 0.75
+      # OPTIONAL: Minimum gesture score per frame (Default: shown below).
+      min_score: 0.5
+      # OPTIONAL: Ignore the gesture this long after it started a run
+      # (Default: shown below).
+      cooldown_seconds: 5.0
+      # OPTIONAL: Only watch while at least one of these Home Assistant entities is on
+      # (e.g. the room's occupancy sensors); otherwise the video isn't even read
+      # (Default: none, watch whenever Home Assistant is connected).
+      # active_entities:
+      #   - binary_sensor.living_room_occupancy
 ```
+
+#### Gestures
+
+With `gesture`, a hand held towards the camera starts a run just like the wake word,
+which helps where a TV keeps setting the wake word off. Set the wake word to "none" on
+the satellite's device page in Home Assistant to use only the gesture.
+
+Swatch reads the camera's video (`rtsp_url`) at `fps` frames a second, cuts the
+`zones` out of each frame, scales each to `zone_width` pixels wide and runs
+[MediaPipe's Gesture Recognizer](https://ai.google.dev/edge/mediapipe/solutions/vision/gesture_recognizer)
+on it. A gesture seen in the same zone in `hold_seconds` worth of frames in a row
+starts the run; nothing is checked while a run is going.
+
+Zones are needed: in a whole wide-angle room view, a hand a few metres from the camera
+is far too small for the recognizer. Keep each zone tight around a place where people
+sit or stand, and use the camera's highest-resolution stream: on a G6 Instant, an open
+hand at a dining chair ~4 m away is ~70 pixels tall at 1280×720 and ~200 at 4K, and in
+tests the recognizer found it in ~78% of 4K frames but far less often at 720p.
+
+Cost: decoding a 4K stream takes ~30% of a CPU core, and the recognizer ~20% more with
+two zones at 4 fps. `active_entities` stops both while nobody's in the room.

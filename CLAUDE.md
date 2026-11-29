@@ -50,6 +50,9 @@ Key source files:
   `DetectionCleanup`.
 - `swatch/audio.py` — `AudioSource` (one ffmpeg reader thread per stream, fanning PCM
   out to subscribers) and `AudioMonitor`, the audio equivalent of `AutoDetector`.
+- `swatch/gesture.py` — `GestureWatcher`: optional voice satellite trigger, MediaPipe's
+  Gesture Recognizer on fixed zones of a camera's 4K video (ffmpeg, a few fps), only
+  while one of the satellite's `active_entities` (HA states it subscribes to) is on.
 - `swatch/voice.py` — voice satellites: ESPHome API framing, wake words, the pipeline
   state machine, and `ProtectSpeaker`. Runs on its own asyncio loop thread
   (`VoiceSatelliteServer`); pipeline state is only changed on that loop, the audio
