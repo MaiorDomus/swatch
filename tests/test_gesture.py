@@ -275,3 +275,58 @@ class TestSatelliteGesturesWithoutEntity(unittest.TestCase):
         satellite._va_subscribed = True
         satellite._update_gesture_active()
         assert watcher.active[-1] is True
+
+
+class TestZoneEntities(unittest.TestCase):
+    def setUp(self) -> None:
+        zones = gesture_config().model_dump()["zones"]
+        zones["kitchen"]["active_entities"] = ["binary_sensor.kitchen_person"]
+        self.config = gesture_config(
+            zones=zones, active_entities=["binary_sensor.living_room"]
+        )
+
+    def test_all_entities(self) -> None:
+        assert self.config.all_entities == [
+            "binary_sensor.living_room",
+            "binary_sensor.kitchen_person",
+        ]
+
+    def test_inactive_zone_is_skipped(self) -> None:
+        recognizer = FakeRecognizer()
+        on = {"kitchen": False}
+        watcher = GestureWatcher(
+            self.config,
+            multiprocessing.Event(),
+            lambda zone: None,
+            recognizer=recognizer,
+            zone_active=lambda zone: on.get(zone, True),
+        )
+        frame = np.zeros((watcher.crop_height, watcher.crop_width, 3), np.uint8)
+        frame[0:20, 200:220, 0] = 255  # kitchen zone
+        assert [watcher.process_frame(frame, now=t) for t in range(4)] == [None] * 4
+        assert recognizer.shapes == [(480, 640, 3)] * 4  # only the chair checked
+
+        on["kitchen"] = True
+        assert [watcher.process_frame(frame, now=t) for t in range(4, 7)] == [
+            None,
+            None,
+            "kitchen",
+        ]
+
+    def test_satellite_zone_follows_its_entity(self) -> None:
+        config = VoiceSatelliteConfig.model_validate(
+            {"name": "x", "rtsp_url": "unused", "gesture": self.config.model_dump()}
+        )
+        satellite = VoiceSatellite(config)
+        satellite.attach_gesture_watcher(FakeWatcher())
+        satellite._connection = object()  # type: ignore[assignment]
+        satellite._va_subscribed = True
+        satellite.handle_entity_state("binary_sensor.living_room", "", "on")
+        assert satellite.gesture_zone_active("chair")
+        assert not satellite.gesture_zone_active("kitchen")
+
+        satellite.handle_entity_state("binary_sensor.kitchen_person", "", "on")
+        assert satellite.gesture_zone_active("kitchen")
+        satellite.handle_entity_state("binary_sensor.kitchen_person", "", "off")
+        assert not satellite.gesture_zone_active("kitchen")
+        assert not satellite.gesture_zone_active("nope")

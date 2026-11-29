@@ -167,6 +167,7 @@ class SwatchApp:
                     satellite.on_gesture,
                     name=name,
                     busy=satellite.is_busy,
+                    zone_active=satellite.gesture_zone_active,
                 )
                 satellite.attach_gesture_watcher(watcher)
                 self.gesture_watchers.append(watcher)

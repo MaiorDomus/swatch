@@ -97,6 +97,7 @@ class GestureWatcher(threading.Thread):
         name: str | None = None,
         busy: Callable[[], bool] = lambda: False,
         recognizer: Recognizer | None = None,
+        zone_active: Callable[[str], bool] = lambda zone: True,
     ) -> None:
         threading.Thread.__init__(self, daemon=True)
         self.name = f"gesture_{name}" if name else "gesture"
@@ -104,6 +105,7 @@ class GestureWatcher(threading.Thread):
         self.stop_event = stop_event
         self.on_gesture = on_gesture
         self.busy = busy
+        self.zone_active = zone_active
         self._recognizer = recognizer
         self._active = threading.Event()
         self._wake = threading.Event()
@@ -169,6 +171,10 @@ class GestureWatcher(threading.Thread):
         assert self._recognizer is not None
 
         for name, zone in self.config.zones.items():
+            if not self.zone_active(name):
+                self._streaks[name] = 0
+                continue
+
             score = self._recognizer.score(self._zone_image(frame, zone))
 
             if score >= self.config.min_score and score > 0:

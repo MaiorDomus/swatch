@@ -366,6 +366,16 @@ class GestureZoneConfig(SwatchBaseModel):
     y: int = Field(title="Top edge.", ge=0)
     width: int = Field(title="Width.", gt=0)
     height: int = Field(title="Height.", gt=0)
+    active_entities: list[str] = Field(
+        title=(
+            "Home Assistant entities (e.g. an occupancy sensor for just this "
+            "spot), at least one of which must be on (in the gesture's "
+            "active_states) for this zone to be checked. Stops things in an "
+            "empty zone from passing for a hand while someone elsewhere in "
+            "the room keeps the stream open. Empty: always checked."
+        ),
+        default_factory=list,
+    )
 
 
 GESTURES = (
@@ -462,6 +472,16 @@ class GestureConfig(SwatchBaseModel):
     @property
     def hold_frames(self) -> int:
         return max(1, round(self.hold_seconds * self.fps))
+
+    @property
+    def all_entities(self) -> list[str]:
+        """active_entities plus every zone's, each once."""
+        entities = list(self.active_entities)
+
+        for zone in self.zones.values():
+            entities += [e for e in zone.active_entities if e not in entities]
+
+        return entities
 
 
 class VoiceSatelliteConfig(SwatchBaseModel):

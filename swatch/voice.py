@@ -944,7 +944,7 @@ class VoiceSatellite:
             # every change (no permission needed, unlike actions).
             return [
                 SubscribeHomeAssistantStateResponse(entity_id=entity_id)
-                for entity_id in gesture.active_entities
+                for entity_id in gesture.all_entities
             ]
 
         if isinstance(msg, HomeAssistantStateResponse):
@@ -1012,7 +1012,7 @@ class VoiceSatellite:
     def handle_entity_state(self, entity_id: str, attribute: str, state: str) -> None:
         gesture = self.config.gesture
 
-        if gesture is None or attribute or entity_id not in gesture.active_entities:
+        if gesture is None or attribute or entity_id not in gesture.all_entities:
             return
 
         was_on = self._gesture_entities_on()
@@ -1039,6 +1039,22 @@ class VoiceSatellite:
         return any(
             self._entity_states.get(entity_id) in gesture.active_states
             for entity_id in gesture.active_entities
+        )
+
+    def gesture_zone_active(self, zone: str) -> bool:
+        """Whether a gesture zone is checked now (read from the gesture
+        watcher's thread): one of its own active_entities is on, or it has
+        none."""
+        gesture = self.config.gesture
+
+        if gesture is None or zone not in gesture.zones:
+            return False
+
+        entities = gesture.zones[zone].active_entities
+
+        return not entities or any(
+            self._entity_states.get(entity_id) in gesture.active_states
+            for entity_id in entities
         )
 
     def _update_gesture_active(self) -> None:
