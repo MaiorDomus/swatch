@@ -404,6 +404,18 @@ class TestMicHoldBack(unittest.TestCase):
         self.satellite._run_accepted()
         assert self.sent == []
 
+    def test_start_request_asks_for_unchanged_audio(self) -> None:
+        # HA 2026.12 applies the satellite's audio settings; an unset
+        # volume_multiplier (0) would silence the microphone.
+        self.satellite._start_run("Okay Nabu")
+        start = self.sent[0]
+        assert start.start
+        assert start.wake_word_phrase == "Okay Nabu"
+        assert start.HasField("audio_settings")
+        assert start.audio_settings.volume_multiplier == 1.0
+        assert start.audio_settings.noise_suppression_level == 0
+        assert start.audio_settings.auto_gain == 0
+
     def test_a_new_run_starts_with_an_empty_buffer(self) -> None:
         self.satellite._mic_chunk(b"old")
         self.satellite._start_run("Okay Nabu")

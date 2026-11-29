@@ -59,6 +59,7 @@ from aioesphomeapi.api_pb2 import (
     VoiceAssistantAnnounceFinished,
     VoiceAssistantAnnounceRequest,
     VoiceAssistantAudio,
+    VoiceAssistantAudioSettings,
     VoiceAssistantConfigurationRequest,
     VoiceAssistantConfigurationResponse,
     VoiceAssistantEventResponse,
@@ -999,7 +1000,21 @@ class VoiceSatellite:
         self._tts_played = False
         self._continue_conversation = False
         self._send(
-            [VoiceAssistantRequest(start=True, wake_word_phrase=wake_word_phrase)]
+            [
+                VoiceAssistantRequest(
+                    start=True,
+                    wake_word_phrase=wake_word_phrase,
+                    # HA 2026.12+ applies these to the mic audio; an unset
+                    # volume_multiplier arrives as 0 and silences everything
+                    # ("No text recognized"). 1.0 = unchanged, and no noise
+                    # suppression / auto gain, as HA did before.
+                    audio_settings=VoiceAssistantAudioSettings(
+                        noise_suppression_level=0,
+                        auto_gain=0,
+                        volume_multiplier=1.0,
+                    ),
+                )
+            ]
         )
         self.streaming_audio = True
         self._done_cue_pending = True
