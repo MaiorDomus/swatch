@@ -534,6 +534,17 @@ class VoiceSatelliteConfig(SwatchBaseModel):
         ),
         default=None,
     )
+    wake_word_audio: bool = Field(
+        title=(
+            "Send Home Assistant the audio of each wake word, so its Voice "
+            "support app can verify it and reject false wakes (Home Assistant "
+            "2026.12+, Settings > System > Labs > Next-generation voice). Home "
+            "Assistant only asks for it when it can verify every active wake "
+            "word (okay_nabu, hey_jarvis, hey_mycroft; not custom models); "
+            "until then runs start as before."
+        ),
+        default=True,
+    )
     stop_word: bool = Field(
         title=(
             'Listen for "stop" while a reply is playing, to cut it off. Off by '

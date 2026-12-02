@@ -332,6 +332,15 @@ voice_satellites:
     #   wake_word_threshold, if set, still overrides the threshold. Only .onnx
     #   openWakeWord models work, not .tflite ones.
     # wake_word_dir: /config/wake_words
+    # OPTIONAL: Let Home Assistant double-check each wake word (Home Assistant
+    # 2026.12+, Settings > System > Labs > Next-generation voice, which installs the
+    # Voice support app). Swatch then sends the last 1.5 s of audio along with each
+    # detection, keeps streaming straight away, and only plays the wake sound / turns
+    # on the listening light once Home Assistant accepts it; a rejected wake word ends
+    # the run silently. Home Assistant only asks for this when it can verify every
+    # active wake word (okay_nabu, hey_jarvis, hey_mycroft -- not custom models), so
+    # with a custom wake word runs start as before (Default: shown below).
+    wake_word_audio: true
     # OPTIONAL: Listen for "stop" while a reply is playing, to cut it off. Off by
     # default: a camera has no echo cancellation, so its mic hears the reply itself and
     # the "stop" model fires on it -- tested on a G6 Instant, every reply got cut off

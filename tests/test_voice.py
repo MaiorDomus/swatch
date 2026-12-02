@@ -841,3 +841,188 @@ class TestHomeAssistantSession(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestWakeWordVerification(unittest.TestCase):
+    """Home Assistant 2026.12's wake word verification: with the
+    WAKE_WORD_AUDIO subscription flag, a detection sends the wake word's
+    audio along and the run waits for HA to accept or reject it."""
+
+    def setUp(self) -> None:
+        self.satellite = VoiceSatellite(make_config())
+        self.sent: list[Any] = []
+        self.satellite._send = self.sent.extend  # type: ignore[method-assign]
+        self.lights: list[bool] = []
+        self.cues: list[str] = []
+        self.satellite._set_light = self.lights.append  # type: ignore[method-assign]
+        self.satellite._play_cue = self.cues.append  # type: ignore[method-assign]
+        self.satellite._connection = object()  # type: ignore[assignment]
+        self.wake_word = FakeWakeWord("okay_nabu", "Okay Nabu")
+        self.satellite.active_wake_words = [self.wake_word]  # type: ignore[list-item]
+        self.scheduled: list[tuple[str, tuple[Any, ...]]] = []
+        self.satellite._call_soon = (  # type: ignore[method-assign]
+            lambda cb, *args: self.scheduled.append((cb.__name__, args))
+        )
+
+    def _subscribe(self, flags: int) -> None:
+        from aioesphomeapi.api_pb2 import SubscribeVoiceAssistantRequest
+
+        self.satellite.handle_message(
+            mock.Mock(), SubscribeVoiceAssistantRequest(subscribe=True, flags=flags)
+        )
+
+    def _detect(self, chunks: int = 30) -> Any:
+        """Feed silence, then a chunk that fires; return the detection."""
+        for _ in range(chunks):
+            self.satellite.on_audio(b"\x01\x00" * 1024)
+
+        self.wake_word.fire = True
+        self.satellite.on_audio(b"\x02\x00" * 1024)
+        self.wake_word.fire = False
+        wakeups = [args for name, args in self.scheduled if name == "wakeup"]
+        assert len(wakeups) == 1
+        return wakeups[0]
+
+    def test_feature_flag_follows_config(self) -> None:
+        flag = VoiceAssistantFeature.WAKE_WORD_AUDIO
+        assert VoiceSatellite(make_config()).feature_flags & flag
+        assert (
+            not VoiceSatellite(make_config(wake_word_audio=False)).feature_flags & flag
+        )
+
+    def test_subscription_flag_turns_it_on(self) -> None:
+        self._subscribe(1)
+        assert not self.satellite._wake_word_audio_wanted
+        self._subscribe(1 | 8)
+        assert self.satellite._wake_word_audio_wanted
+
+        off = VoiceSatellite(make_config(wake_word_audio=False))
+        from aioesphomeapi.api_pb2 import SubscribeVoiceAssistantRequest
+
+        off.handle_message(
+            mock.Mock(), SubscribeVoiceAssistantRequest(subscribe=True, flags=9)
+        )
+        assert not off._wake_word_audio_wanted
+
+    def test_without_the_flag_runs_start_as_before(self) -> None:
+        self._subscribe(1)
+        assert self._detect() == ("Okay Nabu",)
+        assert not self.satellite._recent_mic
+
+    def test_recent_audio_is_capped(self) -> None:
+        self._subscribe(9)
+
+        for _ in range(200):
+            self.satellite.on_audio(b"\x00" * 2048)
+
+        # 1.5 s of wake word + 1 s headroom, give or take one chunk
+        assert self.satellite._recent_mic_bytes < 16000 * 2 * 3 // 2 + 16000 * 2 + 2048
+        assert self.satellite._recent_mic_bytes >= 16000 * 2 * 3 // 2
+
+    def test_detection_sends_the_wake_word_audio(self) -> None:
+        self._subscribe(9)
+        phrase, detection = self._detect()
+        assert phrase == "Okay Nabu"
+        assert detection.wake_word_id == "okay_nabu"
+
+        # A chunk arrives before the loop gets to start the run: it belongs
+        # to the command, after the wake word.
+        self.satellite.on_audio(b"\x03\x00" * 1024)
+        self.satellite._start_run(phrase, detection)
+
+        start = self.sent[0]
+        assert start.start
+        assert start.wake_word_id == "okay_nabu"
+        assert start.wake_word_audio_bytes == 16000 * 2 * 3 // 2
+        audio = b"".join(m.data for m in self.sent[1:])
+        assert len(audio) == start.wake_word_audio_bytes + 2048
+        assert audio[-2048:] == b"\x03\x00" * 1024
+        # The wake word audio ends with the chunk it was heard in.
+        assert audio[
+            start.wake_word_audio_bytes - 2048 : start.wake_word_audio_bytes
+        ] == (b"\x02\x00" * 1024)
+
+        # Streaming live already, without a cue or light until it's accepted.
+        assert self.satellite.streaming_audio
+        assert self.lights == [] and self.cues == []
+        self.sent.clear()
+        self.satellite._mic_chunk(b"live")
+        assert [m.data for m in self.sent] == [b"live"]
+
+    def test_short_buffer_sends_what_there_is(self) -> None:
+        self._subscribe(9)
+        phrase, detection = self._detect(chunks=2)
+        self.satellite._start_run(phrase, detection)
+        assert self.sent[0].wake_word_audio_bytes == 3 * 2048
+
+    def test_accepted(self) -> None:
+        self._subscribe(9)
+        self.satellite._start_run(*self._detect())
+        self.satellite.handle_voice_event(
+            VoiceAssistantEventType.VOICE_ASSISTANT_WAKE_WORD_END, {}
+        )
+        assert self.lights == [True]
+        assert self.cues == ["wake"]
+        assert self.satellite.pipeline_active
+        assert self.satellite.streaming_audio
+
+    def test_rejected(self) -> None:
+        self._subscribe(9)
+        self.satellite._start_run(*self._detect())
+        self.sent.clear()
+        self.satellite.handle_voice_event(
+            VoiceAssistantEventType.VOICE_ASSISTANT_WAKE_WORD_REJECTED, {}
+        )
+        assert not self.satellite.pipeline_active
+        assert not self.satellite.streaming_audio
+        assert self.cues == []
+        assert True not in self.lights
+        assert self.sent == []
+
+    def test_no_verdict_in_time_ends_the_run(self) -> None:
+        async def run() -> None:
+            self.satellite.loop = asyncio.get_running_loop()
+            self._subscribe(9)
+
+            with mock.patch("swatch.voice.WAKE_WORD_VERDICT_TIMEOUT_SECONDS", 0.05):
+                self.satellite._start_run(*self._detect())
+                self.sent.clear()
+                await asyncio.sleep(0.1)
+
+        asyncio.run(run())
+        assert not self.satellite.pipeline_active
+        assert [m.start for m in self.sent] == [False]
+
+    def test_verdict_after_the_run_is_ignored(self) -> None:
+        async def run() -> None:
+            self.satellite.loop = asyncio.get_running_loop()
+            self._subscribe(9)
+            self.satellite._start_run(*self._detect())
+            self.satellite.handle_voice_event(
+                VoiceAssistantEventType.VOICE_ASSISTANT_WAKE_WORD_END, {}
+            )
+            assert self.satellite._verdict_timer is None
+            self.satellite.handle_voice_event(
+                VoiceAssistantEventType.VOICE_ASSISTANT_WAKE_WORD_REJECTED, {}
+            )
+
+        asyncio.run(run())
+        assert self.satellite.pipeline_active
+
+    def test_gesture_runs_are_not_verified(self) -> None:
+        self._subscribe(9)
+        self.satellite.wakeup("")
+        assert not self.sent[0].wake_word_id
+        assert self.lights == [True]
+
+    def test_microwakeword_probability(self) -> None:
+        from pymicro_wakeword import MicroWakeWord
+
+        from swatch.voice import _score
+
+        model = mock.Mock(spec=MicroWakeWord)
+        model.probability_cutoff = 0.5
+        model.process_streaming_prob.return_value = 0.4
+        assert _score(model, None) is None
+        model.process_streaming_prob.return_value = 0.8
+        assert _score(model, None) == 0.8

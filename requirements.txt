@@ -1,5 +1,5 @@
 absl-py == 2.*
-aioesphomeapi == 46.*
+aioesphomeapi >= 46.28, < 47
 colorthief
 flatbuffers == 25.*
 Flask == 3.1.*

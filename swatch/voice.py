@@ -34,6 +34,7 @@ import tempfile
 import threading
 import time
 import wave
+from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
@@ -76,6 +77,7 @@ from aioesphomeapi.core import MESSAGE_TYPE_TO_PROTO
 from aioesphomeapi.model import (
     VoiceAssistantEventType,
     VoiceAssistantFeature,
+    VoiceAssistantSubscriptionFlag,
     VoiceAssistantTimerEventType,
 )
 from google.protobuf import message
@@ -113,6 +115,15 @@ DOWNLOAD_TIMEOUT_SECONDS = 30.0
 # (10 s at 16 kHz, 16-bit mono); anything older is dropped.
 MAX_PENDING_MIC_BYTES = 16000 * 2 * 10
 BUILTIN_MODELS_DIR = Path(__file__).parent / "voice_models"
+# Wake word verification (Home Assistant 2026.12+, "Next-generation voice"):
+# how much audio before a detection is sent along as the wake word itself,
+# as ESPHome does (1.5 s), plus headroom for audio that arrives between the
+# detection and the run starting on the event loop.
+WAKE_WORD_AUDIO_BYTES = 16000 * 2 * 3 // 2
+WAKE_WORD_AUDIO_HEADROOM_BYTES = 16000 * 2
+# How long to wait for Home Assistant to accept or reject a wake word before
+# giving up on the run (ESPHome's default).
+WAKE_WORD_VERDICT_TIMEOUT_SECONDS = 2.0
 
 SUPPORTED_FEATURES = (
     VoiceAssistantFeature.VOICE_ASSISTANT
@@ -196,6 +207,17 @@ OPENWAKEWORD_DEFAULT_CUTOFF = 0.5
 
 
 @dataclass
+class WakeWordDetection:
+    """A wake word the satellite heard, for Home Assistant to verify."""
+
+    wake_word_id: str
+    probability: float
+    probability_cutoff: float
+    # Mic bytes received up to and including the chunk it was heard in.
+    audio_total: int
+
+
+@dataclass
 class AvailableWakeWord:
     """A microWakeWord or openWakeWord model that can be activated."""
 
@@ -222,6 +244,27 @@ class AvailableWakeWord:
         # from_config derives the id from the .tflite name; keep ours.
         model.id = self.id
         return model
+
+
+def _score(wake_word: Any, feature: Any) -> float | None:
+    """The wake word's probability when this feature takes it over its
+    cutoff, else None."""
+    if isinstance(wake_word, MicroWakeWord):
+        # process_streaming() only says whether; this is the same test.
+        probability = wake_word.process_streaming_prob(feature)
+
+        if probability is None or probability <= wake_word.probability_cutoff:
+            return None
+
+        return probability
+
+    if not wake_word.process_streaming(feature):
+        return None
+
+    last: float = getattr(wake_word, "last_probability", 0.0) or getattr(
+        wake_word, "probability_cutoff", 1.0
+    )
+    return last
 
 
 def _wake_word_name(ww_id: str) -> str:
@@ -663,6 +706,20 @@ class VoiceSatellite:
         )
         self._last_wake_time = 0.0
 
+        # -- wake word verification ------------------------------------------
+        # Home Assistant asks for the wake word audio (in its subscription)
+        # only when its Voice support app can verify every active wake word.
+        self._wake_word_audio_wanted = False
+        # Recent mic audio and a running byte count, shared with the audio
+        # thread under _mic_lock, which also guards turning streaming on so
+        # no chunk is lost or sent twice between the buffer and live audio.
+        self._mic_lock = threading.Lock()
+        self._recent_mic: deque[bytes] = deque()
+        self._recent_mic_bytes = 0
+        self._mic_total = 0
+        self._verifying = False
+        self._verdict_timer: asyncio.TimerHandle | None = None
+
         # -- pipeline state (changed on the loop only) ----------------------
         self.streaming_audio = False
         self.pipeline_active = False
@@ -711,6 +768,9 @@ class VoiceSatellite:
 
         if "timer" in self._cues:
             flags |= VoiceAssistantFeature.TIMERS
+
+        if self.config.wake_word_audio:
+            flags |= VoiceAssistantFeature.WAKE_WORD_AUDIO
 
         return flags
 
@@ -797,10 +857,29 @@ class VoiceSatellite:
     # -- audio (AudioSource thread) -----------------------------------------
 
     def on_audio(self, raw: bytes) -> None:
-        if self.streaming_audio:
-            self._call_soon(self._mic_chunk, raw)
+        with self._mic_lock:
+            self._mic_total += len(raw)
+
+            if self._wake_word_audio_wanted:
+                self._recent_mic.append(raw)
+                self._recent_mic_bytes += len(raw)
+
+                while (
+                    self._recent_mic_bytes - len(self._recent_mic[0])
+                    >= WAKE_WORD_AUDIO_BYTES + WAKE_WORD_AUDIO_HEADROOM_BYTES
+                ):
+                    self._recent_mic_bytes -= len(self._recent_mic.popleft())
+            elif self._recent_mic:
+                self._recent_mic.clear()
+                self._recent_mic_bytes = 0
+
+            mic_total = self._mic_total
+
+            if self.streaming_audio:
+                self._call_soon(self._mic_chunk, raw)
 
         detected: WakeWordModel | None = None
+        detected_probability = 0.0
         stopped = False
 
         with self._ww_lock:
@@ -819,14 +898,15 @@ class VoiceSatellite:
             # audio -- otherwise it would resume on stale context.
             for wake_word in self.active_wake_words:
                 if isinstance(wake_word, OpenWakeWord):
-                    heard: list[bool | None] = [
-                        wake_word.process_streaming(f) for f in oww_features
-                    ]
+                    scores = [_score(wake_word, f) for f in oww_features]
                 else:
-                    heard = [wake_word.process_streaming(f) for f in features]
+                    scores = [_score(wake_word, f) for f in features]
 
-                if any(heard) and detected is None:
+                heard = [p for p in scores if p is not None]
+
+                if heard and detected is None:
                     detected = wake_word
+                    detected_probability = max(heard)
 
             if self._stop_word is not None:
                 for feature in features:
@@ -843,7 +923,21 @@ class VoiceSatellite:
                     self.name,
                     detected.wake_word,
                 )
-                self._call_soon(self.wakeup, detected.wake_word)
+                if self._wake_word_audio_wanted:
+                    self._call_soon(
+                        self.wakeup,
+                        detected.wake_word,
+                        WakeWordDetection(
+                            wake_word_id=detected.id,
+                            probability=detected_probability,
+                            probability_cutoff=getattr(
+                                detected, "probability_cutoff", 0.0
+                            ),
+                            audio_total=mic_total,
+                        ),
+                    )
+                else:
+                    self._call_soon(self.wakeup, detected.wake_word)
 
         if stopped and self.speaking:
             logger.info("Voice satellite %s: heard stop word", self.name)
@@ -896,6 +990,8 @@ class VoiceSatellite:
         logger.info("Voice satellite %s: Home Assistant disconnected", self.name)
         self._connection = None
         self._va_subscribed = False
+        self._set_wake_word_audio_wanted(False)
+        self._cancel_verdict_timer()
         self.streaming_audio = False
         self.pipeline_active = False
         self._continue_conversation = False
@@ -931,6 +1027,11 @@ class VoiceSatellite:
 
         if isinstance(msg, SubscribeVoiceAssistantRequest):
             self._va_subscribed = msg.subscribe
+            self._set_wake_word_audio_wanted(
+                msg.subscribe
+                and self.config.wake_word_audio
+                and bool(msg.flags & VoiceAssistantSubscriptionFlag.WAKE_WORD_AUDIO)
+            )
             self._update_gesture_active()
             return []
 
@@ -1086,7 +1187,21 @@ class VoiceSatellite:
 
     # -- pipeline (loop thread) ---------------------------------------------
 
-    def wakeup(self, wake_word_phrase: str) -> None:
+    def _set_wake_word_audio_wanted(self, wanted: bool) -> None:
+        if wanted != self._wake_word_audio_wanted:
+            logger.info(
+                "Voice satellite %s: Home Assistant %s wake word audio "
+                "(wake word verification %s)",
+                self.name,
+                "asks for" if wanted else "no longer asks for",
+                "on" if wanted else "off",
+            )
+
+        self._wake_word_audio_wanted = wanted
+
+    def wakeup(
+        self, wake_word_phrase: str, detection: WakeWordDetection | None = None
+    ) -> None:
         if self.pipeline_active:
             return
 
@@ -1097,9 +1212,17 @@ class VoiceSatellite:
             )
             return
 
-        self._start_run(wake_word_phrase)
+        if detection is not None and not self._wake_word_audio_wanted:
+            # Home Assistant stopped asking between the detection and now.
+            detection = None
 
-    def _start_run(self, wake_word_phrase: str = "") -> None:
+        self._start_run(wake_word_phrase, detection)
+
+    def _start_run(
+        self,
+        wake_word_phrase: str = "",
+        detection: WakeWordDetection | None = None,
+    ) -> None:
         # Any new command (e.g. "stop", or "cancel the timer") silences a
         # ringing timer.
         self._stop_ringing()
@@ -1111,24 +1234,115 @@ class VoiceSatellite:
         self._tts_url = None
         self._tts_played = False
         self._continue_conversation = False
-        self._send(
-            [
-                VoiceAssistantRequest(
-                    start=True,
-                    wake_word_phrase=wake_word_phrase,
-                    # HA 2026.12+ applies these to the mic audio; an unset
-                    # volume_multiplier arrives as 0 and silences everything
-                    # ("No text recognized"). 1.0 = unchanged, and no noise
-                    # suppression / auto gain, as HA did before.
-                    audio_settings=VoiceAssistantAudioSettings(
-                        noise_suppression_level=0,
-                        auto_gain=0,
-                        volume_multiplier=1.0,
-                    ),
-                )
-            ]
+        request = VoiceAssistantRequest(
+            start=True,
+            wake_word_phrase=wake_word_phrase,
+            # HA 2026.12+ applies these to the mic audio; an unset
+            # volume_multiplier arrives as 0 and silences everything
+            # ("No text recognized"). 1.0 = unchanged, and no noise
+            # suppression / auto gain, as HA did before.
+            audio_settings=VoiceAssistantAudioSettings(
+                noise_suppression_level=0,
+                auto_gain=0,
+                volume_multiplier=1.0,
+            ),
         )
-        self.streaming_audio = True
+
+        if detection is not None:
+            self._start_verified_run(request, detection)
+            return
+
+        self._send([request])
+        with self._mic_lock:
+            self.streaming_audio = True
+        self._done_cue_pending = True
+        self._play_cue("wake")
+        self._set_light(True)
+
+    def _start_verified_run(
+        self, request: VoiceAssistantRequest, detection: WakeWordDetection
+    ) -> None:
+        """Start a run that Home Assistant verifies the wake word of: send
+        the audio of the wake word (and anything said since) straight after
+        the start request, then keep streaming without waiting for the run
+        to be confirmed, as ESPHome does. Home Assistant starts the run as
+        soon as it reads the request, so nothing is cleared after it. No cue
+        or light until the wake word is accepted."""
+        with self._mic_lock:
+            audio = b"".join(self._recent_mic)
+            # Turned on here, under the lock, so the next chunk the audio
+            # thread reads is sent live and isn't in `audio` as well.
+            self.streaming_audio = True
+            command_bytes = min(len(audio), self._mic_total - detection.audio_total)
+
+        wake_word_bytes = min(len(audio) - command_bytes, WAKE_WORD_AUDIO_BYTES)
+        wake_word_bytes -= wake_word_bytes % 2
+        audio = audio[len(audio) - command_bytes - wake_word_bytes :]
+
+        request.wake_word_id = detection.wake_word_id
+        request.wake_word_audio_bytes = wake_word_bytes
+        request.wake_word_probability = detection.probability
+        request.wake_word_probability_cutoff = detection.probability_cutoff
+        logger.info(
+            "Voice satellite %s: asking Home Assistant to verify %s "
+            "(%.2f >= %.2f, %d ms of audio)",
+            self.name,
+            detection.wake_word_id,
+            detection.probability,
+            detection.probability_cutoff,
+            wake_word_bytes // 32,
+        )
+
+        self._accepted = True
+        self._verifying = True
+        msgs: list[message.Message] = [request]
+        msgs.extend(
+            VoiceAssistantAudio(data=audio[i : i + 2048])
+            for i in range(0, len(audio), 2048)
+        )
+        self._send(msgs)
+
+        if self.loop is not None:
+            self._verdict_timer = self.loop.call_later(
+                WAKE_WORD_VERDICT_TIMEOUT_SECONDS, self._verdict_timed_out
+            )
+
+    def _cancel_verdict_timer(self) -> None:
+        self._verifying = False
+
+        if self._verdict_timer is not None:
+            self._verdict_timer.cancel()
+            self._verdict_timer = None
+
+    def _verdict_timed_out(self) -> None:
+        self._verdict_timer = None
+
+        if not self._verifying:
+            return
+
+        logger.warning(
+            "Voice satellite %s: Home Assistant didn't accept or reject the "
+            "wake word in time, ending run",
+            self.name,
+        )
+        self._verifying = False
+        self._end_streaming_run()
+        self._finish_run()
+
+    def _wake_word_verdict(self, accepted: bool) -> None:
+        if not self._verifying:
+            return
+
+        self._cancel_verdict_timer()
+
+        if not accepted:
+            logger.info(
+                "Voice satellite %s: Home Assistant rejected the wake word", self.name
+            )
+            self._finish_run()
+            return
+
+        logger.info("Voice satellite %s: wake word accepted", self.name)
         self._done_cue_pending = True
         self._play_cue("wake")
         self._set_light(True)
@@ -1173,7 +1387,11 @@ class VoiceSatellite:
         logger.debug("Voice satellite %s: %s %s", self.name, event_type.name, data)
         self._last_run_activity = time.monotonic()
 
-        if event_type == VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START:
+        if event_type == VoiceAssistantEventType.VOICE_ASSISTANT_WAKE_WORD_END:
+            self._wake_word_verdict(accepted=True)
+        elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_WAKE_WORD_REJECTED:
+            self._wake_word_verdict(accepted=False)
+        elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START:
             self._tts_url = data.get("url")
             self._tts_played = False
             self._continue_conversation = False
@@ -1384,6 +1602,7 @@ class VoiceSatellite:
             self._finish_run()
 
     def _finish_run(self) -> None:
+        self._cancel_verdict_timer()
         self._set_light(False)
         self._done_cue_pending = False
         self.streaming_audio = False
