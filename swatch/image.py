@@ -6,7 +6,12 @@ from typing import Any
 import cv2
 import numpy as np
 
-from swatch.util import detect_objects, fetch_snapshot_bytes, mask_image
+from swatch.util import (
+    detect_objects,
+    fetch_snapshot_bytes,
+    mask_image,
+    region_brightness,
+)
 from swatch.config import ObjectConfig, SnapshotModeEnum, SwatchConfig
 from swatch.snapshot import SnapshotProcessor
 
@@ -173,6 +178,14 @@ class ImageProcessor:
             else:
                 continue
 
+            # Measured before the object checks: those draw bounding boxes on
+            # the crop, which is a view into img.
+            brightness = (
+                region_brightness(img, zone.brightness_fallback.coordinates)
+                if zone.brightness_fallback is not None
+                else None
+            )
+
             for object_name in zone.objects:
                 snapshot_config = camera_config.snapshot_config
                 result = self.__check_image__(
@@ -181,6 +194,17 @@ class ImageProcessor:
                     f"{zone_name}_{object_name}",
                     self.config.objects[object_name],
                 )
+
+                if brightness is not None:
+                    assert zone.brightness_fallback is not None
+                    result["brightness"] = brightness
+
+                    if (
+                        not result.get("result")
+                        and brightness >= zone.brightness_fallback.min_brightness
+                    ):
+                        result["result"] = True
+                        result["variant"] = "brightness"
 
                 if snapshot_config.mode in [
                     SnapshotModeEnum.ALL,

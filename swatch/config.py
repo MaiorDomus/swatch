@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 import yaml
 
 
@@ -138,11 +138,41 @@ class ObjectConfig(SwatchBaseModel):
     )
 
 
+class BrightnessFallbackConfig(SwatchBaseModel):
+    """Count a zone's objects as present when a region of the frame is bright
+    enough, for when the object itself can't be seen (e.g. a light hidden
+    behind something, while its glow on a nearby wall is still visible)."""
+
+    coordinates: str = Field(
+        title="Region to measure, as x, y, x+w, y+h on the full frame."
+    )
+    min_brightness: float = Field(
+        title="Mean grey level (0-255) of the region at or above which the zone's objects count as present.",
+        ge=0,
+        le=255,
+    )
+
+    @field_validator("coordinates")
+    @classmethod
+    def _check_coordinates(cls, value: str) -> str:
+        parts = [p.strip() for p in value.split(",")]
+        if len(parts) != 4 or not all(p.isdigit() for p in parts):
+            raise ValueError("coordinates must be four integers: x, y, x+w, y+h")
+        x1, y1, x2, y2 = (int(p) for p in parts)
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError("coordinates must describe a non-empty region")
+        return value
+
+
 class ZoneConfig(SwatchBaseModel):
     """Configuration for cropped parts of camera frame."""
 
     coordinates: str = Field(title="Coordinates polygon for the defined zone.")
     objects: list[str] = Field(title="Included Objects.")
+    brightness_fallback: BrightnessFallbackConfig | None = Field(
+        title="Treat the zone's objects as present when this region is bright enough.",
+        default=None,
+    )
 
 
 class CameraConfig(SwatchBaseModel):

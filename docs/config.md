@@ -112,6 +112,21 @@ cameras:
         # the objects list defined previously and are matched by name.
         objects:
           - trash_can
+        # OPTIONAL: Count this zone's objects as present when a region of the frame is
+        # bright enough, even though the color match failed. For a light that can be
+        # hidden (e.g. behind a Christmas tree) while its glow on a nearby wall or
+        # ceiling stays visible. Only turns a miss into a hit, never the other way
+        # round; such a hit reports variant "brightness". Every result of the zone
+        # also carries the measured "brightness", so the API shows the level to tune
+        # min_brightness against (Default: none).
+        brightness_fallback:
+          # REQUIRED: Region to measure, on the full frame (not the zone crop), in the
+          # same x, y, x+w, y+h order as the zone coordinates.
+          coordinates: 300, 500, 340, 540
+          # REQUIRED: Mean grey level (0-255) of the region at or above which the
+          # objects count as present. Pick it between the levels the API reports with
+          # the object on and off, under every room light combination that matters.
+          min_brightness: 120
 ```
 
 ### `audio_monitors`

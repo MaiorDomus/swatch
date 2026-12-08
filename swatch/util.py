@@ -148,6 +148,26 @@ def parse_colors_from_image(
 ### String utils
 
 
+def region_brightness(img: Any, coordinates: str) -> float:
+    """Mean grey level (0-255) of a region (x, y, x+w, y+h) of a decoded frame.
+
+    The region is clipped to the frame, so a frame smaller than configured
+    gives the mean of what is there rather than an error; an empty overlap
+    counts as dark (0).
+    """
+    x1, y1, x2, y2 = (int(p) for p in coordinates.split(","))
+    region = img[max(y1, 0) : y2, max(x1, 0) : x2]
+
+    if region.size == 0:
+        return 0.0
+
+    if region.ndim == 3:
+        code = cv2.COLOR_BGRA2GRAY if region.shape[2] == 4 else cv2.COLOR_BGR2GRAY
+        region = cv2.cvtColor(region, code)
+
+    return round(float(region.mean()), 1)
+
+
 def get_random_suffix() -> str:
     """Returns 6 random character suffix string."""
     return "".join(random.choices(string.ascii_lowercase + string.digits, k=6))
