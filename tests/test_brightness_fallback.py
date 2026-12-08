@@ -99,6 +99,13 @@ class TestBrightnessFallback(unittest.TestCase):
         self.assertFalse(result["result"])
         self.assertNotIn("brightness", result)
 
+    def test_without_min_brightness_only_the_level_is_reported(self) -> None:
+        zone = self.config_dict["cameras"]["cam"]["zones"]["hood"]
+        del zone["brightness_fallback"]["min_brightness"]
+        result = self._detect(_frame(250, light_visible=False))
+        self.assertFalse(result["result"])
+        self.assertEqual(result["brightness"], 250.0)
+
     def test_bad_coordinates_are_rejected(self) -> None:
         zone = self.config_dict["cameras"]["cam"]["zones"]["hood"]
         for bad in ("1, 2, 3", "10, 10, 5, 20", "a, b, c, d"):

@@ -199,9 +199,11 @@ class ImageProcessor:
                     assert zone.brightness_fallback is not None
                     result["brightness"] = brightness
 
+                    min_brightness = zone.brightness_fallback.min_brightness
                     if (
                         not result.get("result")
-                        and brightness >= zone.brightness_fallback.min_brightness
+                        and min_brightness is not None
+                        and brightness >= min_brightness
                     ):
                         result["result"] = True
                         result["variant"] = "brightness"

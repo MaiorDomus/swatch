@@ -146,8 +146,9 @@ class BrightnessFallbackConfig(SwatchBaseModel):
     coordinates: str = Field(
         title="Region to measure, as x, y, x+w, y+h on the full frame."
     )
-    min_brightness: float = Field(
-        title="Mean grey level (0-255) of the region at or above which the zone's objects count as present.",
+    min_brightness: float | None = Field(
+        title="Mean grey level (0-255) of the region at or above which the zone's objects count as present; leave out to only report the level.",
+        default=None,
         ge=0,
         le=255,
     )

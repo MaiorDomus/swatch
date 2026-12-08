@@ -123,9 +123,14 @@ cameras:
           # REQUIRED: Region to measure, on the full frame (not the zone crop), in the
           # same x, y, x+w, y+h order as the zone coordinates.
           coordinates: 300, 500, 340, 540
-          # REQUIRED: Mean grey level (0-255) of the region at or above which the
+          # OPTIONAL: Mean grey level (0-255) of the region at or above which the
           # objects count as present. Pick it between the levels the API reports with
           # the object on and off, under every room light combination that matters.
+          # An absolute level drifts with daylight, so for a light near a window it
+          # can be safer to leave this out: the results then only report
+          # "brightness", and an automation can compare it right before and after
+          # switching the light, where a jump can only come from the light itself
+          # (Default: none).
           min_brightness: 120
 ```
 
